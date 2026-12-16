@@ -1,0 +1,38 @@
+# Publishes the site. The app pulsd_scraper writes the 3 pages to a public bucket. This workflow gets them and deploys.
+# No stored key, and no commit: the branch rule of `main` stays as it is.
+name: publish
+on:
+  schedule:
+    - cron: "30 10 * * *" # each day. The scraper's full run starts on Monday at 09:00 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pages: write
+  id-token: write # deploy-pages proves with it which workflow it is
+  actions: write # only for the last step
+concurrency: { group: publish, cancel-in-progress: false }
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: "${{ steps.deploy.outputs.page_url }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the pages
+        run: |
+          mkdir site
+          cp -- *.csv site/
+          for f in index brunch listings; do
+            curl -fsS --retry 3 -o "site/$f.html" "https://storage.googleapis.com/pulsd-pages-k7q2/$f.html"
+            grep -qi "</html>" "site/$f.html" || { echo "::error::$f.html is not a complete page"; exit 1; }
+          done
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: deploy
+        uses: actions/deploy-pages@v4
+      # GitHub stops the schedule of a public repo after 60 days with no commit. This call starts the 60 days again.
+      - name: Keep the schedule on
+        if: github.event_name == 'schedule'
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/enable"
+        env: { GH_TOKEN: "${{ github.token }}" }
